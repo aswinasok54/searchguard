@@ -1,0 +1,36 @@
+name: Production audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/production.yml']
+permissions: {}
+jobs:
+  public-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check public version
+        run: curl -fsS --retry 2 --max-time 20 https://searchguard-edge.aswinasok54.workers.dev/api/health
+      - run: npm install --no-save playwright@1.55.1
+      - name: Audit live pages in Chrome
+        run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser = await chromium.launch({channel:'chrome'});
+          try {
+            const page = await browser.newPage();
+            page.on('pageerror', e => console.error(e.message));
+            for (const url of ['https://aswinasok.com/', 'https://example.com/']) {
+              await page.goto('https://searchguard-edge.aswinasok54.workers.dev/');
+              await page.fill('#url',url);
+              await page.click('#run');
+              try { await page.waitForSelector('#results:visible',{timeout:75000}); }
+              finally { console.log(url,await page.innerText('#status')); }
+              console.log((await page.innerText('#results')).slice(0,800));
+              const [download] = await Promise.all([page.waitForEvent('download'),page.click('#export')]);
+              const report = JSON.parse((await import('node:fs')).readFileSync(await download.path(),'utf8'));
+              if(!report.pages.some(p=>p.status===200)) process.exitCode=1;
+            }
+          } finally { await browser.close(); }
+          JS
