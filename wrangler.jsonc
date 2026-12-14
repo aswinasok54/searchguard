@@ -1,0 +1,13 @@
+{
+  "name": "searchguard-edge",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "assets": {"directory": "./public", "binding": "ASSETS"},
+  "ratelimits": [
+    {"name":"VISITOR_LIMIT", "namespace_id":"731901", "simple":{"limit":20,"period":60}},
+    {"name":"TARGET_LIMIT", "namespace_id":"731902", "simple":{"limit":30,"period":60}}
+  ],
+  "vars": {"ALLOWED_ORIGINS":"https://aswinasok.com,https://www.aswinasok.com", "BLOCKED_HOSTS":""},
+  "observability": {"enabled":false}
+}
