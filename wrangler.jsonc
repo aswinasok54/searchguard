@@ -11,5 +11,12 @@
     {"name":"TARGET_LIMIT", "namespace_id":"731902", "simple":{"limit":30,"period":60}}
   ],
   "vars": {"ALLOWED_ORIGINS":"https://aswinasok.com,https://www.aswinasok.com", "BLOCKED_HOSTS":""},
+  "previews": {
+    "vars": {"ALLOWED_ORIGINS":"", "BLOCKED_HOSTS":""},
+    "ratelimits": [
+      {"name":"VISITOR_LIMIT", "namespace_id":"731911", "simple":{"limit":20,"period":60}},
+      {"name":"TARGET_LIMIT", "namespace_id":"731912", "simple":{"limit":30,"period":60}}
+    ]
+  },
   "observability": {"enabled":false}
 }
