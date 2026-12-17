@@ -1,14 +1,30 @@
 name: Production audit
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths: ['.github/workflows/production.yml']
 permissions: {}
 jobs:
-  public-check:
+  unit-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check public/app.mjs && npm test
+  public-check:
+    needs: unit-tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check public version
         run: curl -fsS --retry 2 --max-time 20 https://searchguard-edge.aswinasok54.workers.dev/api/health
@@ -21,16 +37,21 @@ jobs:
           try {
             const page = await browser.newPage();
             page.on('pageerror', e => console.error(e.message));
-            for (const url of ['https://aswinasok.com/', 'https://example.com/']) {
+            for (const url of ['https://aswinasok.com/']) {
               await page.goto('https://searchguard-edge.aswinasok54.workers.dev/');
+              if(await page.inputValue('#limit')!=='100') throw Error('Expected the 100 URL default');
               await page.fill('#url',url);
               await page.click('#run');
-              try { await page.waitForSelector('#results:visible',{timeout:75000}); }
+              try { await page.waitForSelector('#results:visible',{timeout:1000000}); }
               finally { console.log(url,await page.innerText('#status')); }
               console.log((await page.innerText('#results')).slice(0,800));
               const [download] = await Promise.all([page.waitForEvent('download'),page.click('#export')]);
               const report = JSON.parse((await import('node:fs')).readFileSync(await download.path(),'utf8'));
-              if(!report.pages.some(p=>p.status===200)) process.exitCode=1;
+              if(!report.pages.some(p=>p.status===200)||report.pages.length>100) process.exitCode=1;
+              if(!await page.isDisabled('#run')) throw Error('Missing cooldown');
+              const check=await page.request.post('https://searchguard-edge.aswinasok54.workers.dev/api/fetch',{headers:{Origin:'https://searchguard-edge.aswinasok54.workers.dev'},data:{url,limit:100}});
+              if(check.status()!==429 || !(await check.json()).retryAt) throw Error('Expected hourly limit');
+              console.log('Verified hourly rejection and report export');
             }
           } finally { await browser.close(); }
           JS
