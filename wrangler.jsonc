@@ -4,6 +4,8 @@
   "compatibility_date": "2026-12-14",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "assets": {"directory": "./public", "binding": "ASSETS"},
+  "durable_objects": {"bindings":[{"name":"AUDITS","class_name":"AuditWindow"}]},
+  "migrations": [{"tag":"v1","new_sqlite_classes":["AuditWindow"]}],
   "ratelimits": [
     {"name":"VISITOR_LIMIT", "namespace_id":"731901", "simple":{"limit":20,"period":60}},
     {"name":"TARGET_LIMIT", "namespace_id":"731902", "simple":{"limit":30,"period":60}}
