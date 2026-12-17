@@ -10,9 +10,47 @@ function render(){if(!report)return;let q=$('query').value.toLowerCase(),s=$('fi
 
 $('demo').addEventListener('click',()=>{if(!busy)show(window.SEARCHGUARD_DEMO,true);});
 $('filter').addEventListener('change',render);$('query').addEventListener('input',render);
+
+function pause(ms,signal){
+  return new Promise((resolve,reject)=>{
+    const stop=()=>{clearTimeout(timer);reject(Error('Audit cancelled.'));};
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',stop);resolve();},ms);
+    signal.addEventListener('abort',stop,{once:true});
+  });
+}
+let retryAt=0;
+const key='searchguard:nextAudit';
+function tick(){
+  const remaining=Math.max(0,Math.ceil((retryAt-Date.now())/1000));
+  const notice=$('cooldown');
+  if(notice) notice.textContent=remaining?'Next free audit in '+Math.floor(remaining/60)+'m '+String(remaining%60).padStart(2,'0')+'s.':'';
+  $('run').disabled=busy || remaining>0;
+}
+function remember(time){
+  retryAt=time;
+  try{localStorage.setItem(key,String(time));}catch{}
+  tick();
+}
+try{retryAt=Number(localStorage.getItem(key))||0;}catch{}
+window.addEventListener('storage',e=>{if(e.key===key){retryAt=Number(e.newValue)||0;tick();}});
+setInterval(tick,1000);tick();
 let controller=null;
 $('cancel').addEventListener('click',()=>controller?.abort());
-$('audit-form').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;$('run').disabled=true;$('demo').disabled=true;$('cancel').hidden=false;$('results').hidden=true;report=null;controller=new AbortController();try{const target=normalizeInput($('url').value);if(!API_BASE&&location.hostname.endsWith('aswinasok.com')&&location.hostname!=='seo.aswinasok.com')throw Error('Worker URL has not been configured. See config.mjs.');const fetchPage=async(url,signal)=>{const resp=await fetch(API_BASE+'/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url}),signal});if(!resp.headers.get('content-type')?.includes('application/json'))throw Error('Fetch service returned HTTP '+resp.status);const data=await resp.json();if(!resp.ok)throw Error(data.error||'Fetch failed');return data;};const result=await audit(target,fetchPage,{limit:Number($('limit').value),signal:controller.signal,onProgress:(i,n,url)=>status(`fetching ${i}/${n} — ${url}`)});show(result);if(!result.pages.length)status('No pages inspected — see report for the reason.');}catch(e){status(e.message==='Audit cancelled.'?'audit cancelled':`error: ${e.message}`);}finally{busy=false;controller=null;$('run').disabled=false;$('demo').disabled=false;$('cancel').hidden=true;}});
+$('audit-form').addEventListener('submit',async e=>{e.preventDefault();if(busy||Date.now()<retryAt)return;busy=true;$('run').disabled=true;$('demo').disabled=true;$('cancel').hidden=false;controller=new AbortController();try{const target=normalizeInput($('url').value);if(!API_BASE&&location.hostname.endsWith('aswinasok.com')&&location.hostname!=='seo.aswinasok.com')throw Error('Worker URL has not been configured. See config.mjs.');let token, nextRequest=0;
+const limit=Number($('limit').value);
+const fetchPage=async(url,signal)=>{
+  const wait=Math.max(0,nextRequest-Date.now());
+  if(wait) await pause(wait,signal);
+  signal.throwIfAborted();
+  nextRequest=Date.now()+3500;
+  const resp=await fetch(API_BASE+'/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,token,limit}),signal});
+  if(!resp.headers.get('content-type')?.includes('application/json')) throw Object.assign(Error('Fetch service returned HTTP '+resp.status),{stopAudit:true});
+  const data=await resp.json();
+  if(data.retryAt) remember(data.retryAt);
+  if(!resp.ok) throw Object.assign(Error(data.error||'Fetch failed'),{stopAudit:[403,429,503].includes(resp.status)});
+  if(data.token) token=data.token;
+  return data;
+};const result=await audit(target,fetchPage,{limit:Number($('limit').value),signal:controller.signal,onProgress:(i,n,url)=>status(`fetching ${i}/${n} — ${url}`)});if(result.pages.length)show(result);else status(result.skipped[0]?.error||'No pages inspected.');}catch(e){status(e.message==='Audit cancelled.'?'audit cancelled':`error: ${e.message}`);}finally{busy=false;controller=null;tick();$('demo').disabled=false;$('cancel').hidden=true;}});
 function download(data,type,name){let u=URL.createObjectURL(new Blob([data],{type}));let a=el('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 $('export').addEventListener('click',()=>{if(report)download(JSON.stringify(report,null,2),'application/json','searchguard-report.json')});
 function cell(v){let s=String(v??'');if(/^[\s]*[=+@-]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
