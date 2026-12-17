@@ -87,7 +87,74 @@ export default {async fetch(request,env){
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';if(!(await env.VISITOR_LIMIT.limit({key:ip})).success)throw new Fail('Too many requests. Try again in a minute.',429);
     const raw=await readBounded(request,4096);let body;try{body=JSON.parse(raw)}catch{throw new Fail('Invalid JSON.');}
     const blocked=[here.hostname,...(env.BLOCKED_HOSTS||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)];
+    const input=targetURL(body?.url,blocked);
+    if(!env.AUDITS || ip==='unknown') throw new Fail('Audit service unavailable.',503);
+    const stub=env.AUDITS.get(env.AUDITS.idFromName(ip));
+    const guard=async (action,token,origin)=>{
+      const res=await stub.fetch('https://audit.internal/',{method:'POST',body:JSON.stringify({action,token,origin,limit:[1,5,10,50,100].includes(body.limit)?body.limit:5})});
+      const data=await res.json();
+      if(!res.ok){const err=new Fail(data.error,res.status);err.retryAt=data.retryAt;throw err;}
+      return data;
+    };
+    const first=!body.token;
+    const slot=await guard(first?'start':'page',body.token,input.origin);
+    try {
     const result=await fetchPage(body?.url,{blocked,signal:AbortSignal.timeout(12000),targetLimit:async host=>{if(!(await env.TARGET_LIMIT.limit({key:host})).success)throw new Fail('This target has reached its audit limit. Try later.',429);}});
-    return json(result,200,cors);
-  }catch(e){return json({error:e instanceof Fail?e.message:'Target fetch failed or timed out.'},e instanceof Fail?e.status:502,cors);}
+    if(first && (!result.isHTML || result.status<200 || result.status>=300)) {
+      await guard('release',slot.token);
+      return json(result,200,cors);
+    }
+    const active=first ? await guard('confirm',slot.token,new URL(result.url).origin) : slot;
+    return json({...result,token:active.token,retryAt:active.until},200,cors);
+    } catch(error) {
+      if(first) await guard('release',slot.token).catch(()=>{});
+      throw error;
+    }
+  }catch(e){return json({retryAt:e.retryAt,error:e instanceof Fail?e.message:'Target fetch failed or timed out.'},e instanceof Fail?e.status:502,cors);}
 }};
+
+// One object per connecting IP. No reports, IP addresses or page paths in storage.
+export class AuditWindow {
+  constructor(ctx) { this.ctx = ctx; }
+  async fetch(request) {
+    const {action, token, origin, limit} = await request.json();
+    const db = this.ctx.storage;
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const saved = await db.get('run');
+      const now = Date.now();
+      const run = saved && saved.until > now ? saved : null;
+      if (action === 'start') {
+        if (run) return json({error:run.pending ? 'Audit starting. Please wait.' : 'One free audit per IP per hour.', retryAt:run.until},429);
+        const first = {token:crypto.randomUUID(), pending:true, used:1, limit, start:now, until:now+30000};
+        await db.put('run',first);
+        await db.setAlarm(first.until);
+        return json({token:first.token});
+      }
+      if (!run || !token || run.token !== token) return json({error:'Invalid or expired audit.'},403);
+      if (action === 'release' && run.pending) {
+        await db.deleteAll();
+        return json({});
+      }
+      if (action === 'confirm' && run.pending) {
+        run.pending = false;
+        run.origin = origin;
+        run.until = run.start + 3600000;
+        await db.setAlarm(run.until);
+      } else {
+        if (action !== 'page' || run.pending || origin !== run.origin) return json({error:'Outside audit scope.'},403);
+        if (run.used >= run.limit) return json({error:'Audit URL limit reached.',retryAt:run.until},429);
+        run.used++;
+      }
+      await db.put('run',run);
+      return json({token,until:run.until});
+    });
+  }
+  async alarm() {
+    const db=this.ctx.storage;
+    await this.ctx.blockConcurrencyWhile(async()=>{
+      const run=await db.get('run');
+      if (!run || run.until<=Date.now()) await db.deleteAll();
+      else await db.setAlarm(run.until);
+    });
+  }
+}
